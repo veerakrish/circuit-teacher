@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quantum Circuit Explainer</title>
+  <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" async></script>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #1a2332;
+      --border: #2d3a4d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --blue-1: #0d47a1;
+      --red-1: #b71c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 1.5rem;
+      line-height: 1.5;
+    }
+    h1 { font-size: 1.5rem; margin-top: 0; color: var(--accent); }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem 1.25rem;
+      margin-bottom: 1rem;
+    }
+    textarea {
+      width: 100%;
+      min-height: 120px;
+      background: #0d1117;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-family: 'Consolas', 'Monaco', monospace;
+      font-size: 14px;
+      padding: 0.75rem;
+      resize: vertical;
+    }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 0.5rem 1rem;
+      border-radius: 6px;
+      font-size: 1rem;
+      cursor: pointer;
+      margin-top: 0.5rem;
+    }
+    button:hover { filter: brightness(1.1); }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    #results { margin-top: 1rem; }
+    .step-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem 1.25rem;
+      margin-bottom: 1rem;
+    }
+    .step-card h3 { margin: 0 0 0.5rem 0; color: var(--accent); font-size: 1.1rem; }
+    .step-card .explanation { color: var(--muted); margin-bottom: 0.75rem; }
+    .math-box {
+      background: #0d1117;
+      border-radius: 6px;
+      padding: 0.75rem 1rem;
+      margin: 0.5rem 0;
+      overflow-x: auto;
+    }
+    .math-box .MathJax { font-size: 110% !important; }
+    .phase-note { font-style: italic; color: #f0c674; margin-top: 0.5rem; }
+    /* Heatmap: grid of colored squares */
+    .matrix-heatmap-wrap {
+      margin: 0.75rem 0;
+    }
+    .matrix-heatmap-wrap .label {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 0.35rem;
+    }
+    .matrix-heatmap {
+      display: inline-grid;
+      gap: 2px;
+      padding: 8px;
+      background: #0d1117;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+    .matrix-heatmap .cell {
+      width: 28px;
+      height: 28px;
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 600;
+      color: #fff;
+      text-shadow: 0 0 1px #000;
+    }
+    .matrix-heatmap .cell.positive { background: var(--blue-1); }
+    .matrix-heatmap .cell.zero { background: #e8eaed; color: #1a1a1a; }
+    .matrix-heatmap .cell.negative { background: var(--red-1); }
+    .matrix-heatmap .cell.mid-pos { background: #1e3a5f; }
+    .matrix-heatmap .cell.mid-neg { background: #5c1a1a; }
+    .error { color: #f85149; background: rgba(248,81,73,0.1); padding: 0.5rem; border-radius: 6px; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <h1>Quantum Circuit Explainer</h1>
+  <div class="panel">
+    <label for="code">Paste your Qiskit code (circuit must be named <code>qc</code>):</label>
+    <textarea id="code" placeholder="from qiskit import QuantumCircuit&#10;qc = QuantumCircuit(2)&#10;qc.h(0)&#10;qc.cx(0, 1)">from qiskit import QuantumCircuit
+qc = QuantumCircuit(2)
+qc.h(0)
+qc.cx(0, 1)</textarea>
+    <label for="initial-state" style="display:block; margin-top:0.75rem;">
+      Optional initial state (Dirac or vector, default is |00…0&gt;):
+    </label>
+    <input
+      id="initial-state"
+      type="text"
+      placeholder="Examples: |1000>, 1000, [1, 0, 0, 0]"
+      style="width: 100%; margin-top: 0.25rem; padding: 0.5rem; border-radius: 6px; border: 1px solid var(--border); background: #0d1117; color: var(--text); font-family: 'Consolas','Monaco',monospace; font-size: 14px;"
+    />
+    <button id="btn-explain">Explain</button>
+    <div id="error" class="error" style="display: none;"></div>
+  </div>
+  <div id="results"></div>
+
+  <script>
+    const codeEl = document.getElementById('code');
+    const initialStateEl = document.getElementById('initial-state');
+    const btn = document.getElementById('btn-explain');
+    const resultsEl = document.getElementById('results');
+    const errorEl = document.getElementById('error');
+
+    function showError(msg) {
+      errorEl.textContent = msg;
+      errorEl.style.display = msg ? 'block' : 'none';
+    }
+
+    function valueToHeatmapClass(realVal) {
+      const v = Number(realVal);
+      if (v >= 0.9) return 'positive';
+      if (v <= -0.9) return 'negative';
+      if (Math.abs(v) < 0.1) return 'zero';
+      if (v > 0) return 'mid-pos';
+      return 'mid-neg';
+    }
+
+    function formatCellValue(realVal, imagVal) {
+      const r = Number(realVal);
+      const i = Number(imagVal);
+      if (Math.abs(i) < 1e-6) return r === 1 ? '1' : r === -1 ? '-1' : r === 0 ? '0' : r.toFixed(2);
+      if (Math.abs(r) < 1e-6) return (i === 1 ? '' : i === -1 ? '-' : i.toFixed(2)) + 'i';
+      return (r.toFixed(1) + (i >= 0 ? '+' : '') + i.toFixed(1) + 'i').replace(/\.0/g, '');
+    }
+
+    function renderMatrixHeatmap(matrixReal, matrixImag, title) {
+      if (!matrixReal || !matrixReal.length) return '';
+      const rows = matrixReal.length;
+      const cols = matrixReal[0].length;
+      const titleDiv = title ? `<div class="label">${title}</div>` : '';
+      let grid = titleDiv + '<div class="matrix-heatmap" style="grid-template-columns: repeat(' + cols + ', 28px);">';
+      for (let i = 0; i < rows; i++) {
+        for (let j = 0; j < cols; j++) {
+          const r = matrixReal[i][j];
+          const im = (matrixImag && matrixImag[i]) ? matrixImag[i][j] : 0;
+          const cls = valueToHeatmapClass(r);
+          const text = formatCellValue(r, im);
+          grid += `<div class="cell ${cls}" title="(${r}, ${im})">${text}</div>`;
+        }
+      }
+      grid += '</div>';
+      return `<div class="matrix-heatmap-wrap">${grid}</div>`;
+    }
+
+    function renderSteps(data) {
+      const steps = data.steps || [];
+      resultsEl.innerHTML = '';
+      showError('');
+
+      steps.forEach(function (step) {
+        const stepDiv = document.createElement('div');
+        stepDiv.className = 'step-card';
+        const phaseHtml = step.phase_note ? `<p class="phase-note">${escapeHtml(step.phase_note)}</p>` : '';
+        const heatmapHtml = renderMatrixHeatmap(
+          step.matrix_real,
+          step.matrix_imag,
+          'Gate matrix: 1 = Dark Blue · 0 = White · -1 = Red'
+        );
+        stepDiv.innerHTML =
+          '<h3>Step ' + step.step + ': ' + escapeHtml(step.gate) + '</h3>' +
+          '<p class="explanation">' + escapeHtml(step.explanation) + '</p>' +
+          heatmapHtml +
+          '<div class="math-box">\\( |\\psi\\rangle = ' + step.dirac + ' \\)</div>' +
+          phaseHtml;
+        resultsEl.appendChild(stepDiv);
+      });
+
+      if (typeof MathJax !== 'undefined' && MathJax.typesetPromise) {
+        MathJax.typesetPromise([resultsEl]).catch(function (err) {
+          console.warn('MathJax typeset', err);
+        });
+      }
+    }
+
+    function escapeHtml(s) {
+      const div = document.createElement('div');
+      div.textContent = s;
+      return div.innerHTML;
+    }
+
+    btn.addEventListener('click', async function () {
+      const code = codeEl.value.trim();
+      const initialState = initialStateEl.value.trim();
+      if (!code) {
+        showError('Please enter some code.');
+        return;
+      }
+      btn.disabled = true;
+      showError('');
+      try {
+        const res = await fetch('/explain', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: code,
+            // Send empty string as null-equivalent; backend treats it as default |00...0>
+            initial_state: initialState || null
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showError(data.error || 'Request failed.');
+          resultsEl.innerHTML = '';
+          return;
+        }
+        renderSteps(data);
+      } catch (e) {
+        showError('Network error: ' + e.message);
+        resultsEl.innerHTML = '';
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
